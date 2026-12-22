@@ -1,0 +1,29 @@
+# docker-compose.yml used by Coolify to deploy zony-status on zony-server.
+# There's no "ports:" section on purpose: Coolify connects the container to Traefik
+# through its internal network, so port 3000 doesn't need to be published on the server.
+
+services:
+  zony-status:
+    build: .
+    restart: unless-stopped
+    environment:
+      - SAMPLE_INTERVAL_MS=2000
+      - HOSTNAME_FILE=/host/etc/hostname
+      - DISKS=System:/host/disks/system,Data:/host/disks/data
+    volumes:
+      # Principle of least privilege: an EMPTY folder that lives on a disk is enough to measure it.
+      # We don't mount "/" entirely, so the container can't read your files.
+      - /opt/zony-status/probe:/host/disks/system:ro   # SATA SSD (system)
+      - /srv/zony-status/probe:/host/disks/data:ro     # NVMe (data)
+      - /etc/hostname:/host/etc/hostname:ro            # to show "zony-server"
+    # Container hardening:
+    read_only: true                  # the container's filesystem can't be modified
+    cap_drop: [ALL]                  # no special Linux privileges
+    security_opt:
+      - no-new-privileges:true       # no process can escalate privileges
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
