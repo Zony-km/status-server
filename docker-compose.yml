@@ -84,6 +84,10 @@ services:
     restart: unless-stopped
     # "nobody" user + the host's docker group: enough to read the socket, nothing more.
     user: "65534:${DOCKER_GID:?DOCKER_GID is required}"
+    environment:
+      # Not read by the proxy itself. Coolify only lists the ${VARIABLES} it finds inside
+      # "environment:" sections, so declaring it here makes Coolify ask for DOCKER_GID.
+      - DOCKER_GID=${DOCKER_GID:?DOCKER_GID is required}
     mem_limit: 64m
     read_only: true
     cap_drop: [ALL]
