@@ -1,5 +1,6 @@
 import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
+import fastifyWebsocket from "@fastify/websocket";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "./config.js";
@@ -7,12 +8,14 @@ import { createPool, type Pool } from "./db/pool.js";
 import { migrate } from "./db/migrate.js";
 import { queryHistory, RANGE_KEYS, type RangeKey } from "./history/query.js";
 import { Recorder } from "./history/recorder.js";
+import { LiveHub } from "./live/hub.js";
 import { Collector } from "./metrics/collector.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } });
 const collector = new Collector();
+const hub = new LiveHub(collector);
 
 type DbState = "disabled" | "connecting" | "ok" | "error";
 let dbState: DbState = config.historyEnabled ? "connecting" : "disabled";
@@ -29,7 +32,14 @@ await app.register(fastifyStatic, {
   decorateReply: false,
 });
 
-// Current metrics as JSON
+// WebSocket support. maxPayload: browsers only send tiny pings, so anything above 1 KB is rejected.
+await app.register(fastifyWebsocket, { options: { maxPayload: 1024 } });
+
+// Live stream: the browser opens one connection and the server pushes every new sample.
+// It starts as a normal HTTP GET with "Upgrade: websocket"; the server answers 101 Switching Protocols.
+app.get("/ws", { websocket: true }, (socket) => hub.add(socket));
+
+// Current metrics as JSON (still useful for scripts and as the UI's fallback)
 app.get("/api/metrics", async (_req, reply) => {
   const snapshot = collector.getLatest();
   if (!snapshot) return reply.code(503).send({ error: "No samples yet" });
@@ -65,7 +75,7 @@ app.get("/health", async (_req, reply) => {
   const database = dbState === "ok" && recorder && !recorder.isHealthy() ? "error" : dbState;
   return reply
     .code(ok ? 200 : 503)
-    .send({ ok, lastSampleAgeMs: Number.isFinite(ageMs) ? ageMs : null, database });
+    .send({ ok, lastSampleAgeMs: Number.isFinite(ageMs) ? ageMs : null, database, viewers: hub.viewers });
 });
 
 /** Runs migrations and starts recording. Retries with exponential backoff (1 s, 2 s, 4 s... max 30 s). */
@@ -87,6 +97,7 @@ async function connectDatabase(attempt = 1): Promise<void> {
 
 async function main() {
   await collector.start();
+  hub.start();
   await app.listen({ port: config.port, host: "0.0.0.0" });
   app.log.info(`Measuring disks: ${config.disks.map((d) => `${d.name}=${d.path}`).join(", ")}`);
 
@@ -105,6 +116,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, async () => {
     app.log.info(`Received ${signal}, shutting down...`);
     collector.stop();
+    hub.stop();
     recorder?.stop();
     await app.close();
     await pool?.end();

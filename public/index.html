@@ -18,8 +18,14 @@
              padding: 24px 32px 8px; }
     header h1 { margin: 0; font-size: 1.5rem; }
     header h1 span { color: var(--accent); }
-    #status { color: var(--muted); font-size: 0.9rem; }
-    #status.offline { color: var(--bad); }
+    #status { color: var(--muted); font-size: 0.9rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    #conn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+    #status[data-state="live"] #conn-dot { background: var(--ok); box-shadow: 0 0 0 3px rgba(62, 207, 142, 0.2); }
+    #status[data-state="reconnecting"] #conn-dot,
+    #status[data-state="polling"] #conn-dot { background: var(--warn); }
+    #status[data-state="offline"] #conn-dot { background: var(--bad); }
+    #status[data-state="offline"] #conn-text { color: var(--bad); }
+    #status .sep { opacity: 0.5; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px; padding: 16px 32px; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; min-width: 0; }
     .card h2 { margin: 0 0 12px; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
@@ -63,7 +69,12 @@
 <body>
   <header>
     <h1><span>●</span> <span id="host" style="color: var(--text)">zony-status</span></h1>
-    <div id="status">Connecting…</div>
+    <div id="status" data-state="connecting" role="status" aria-live="polite">
+      <span id="conn-dot" aria-hidden="true"></span>
+      <span id="conn-text">Connecting…</span>
+      <span class="sep">·</span>
+      <span id="updated">–</span>
+    </div>
   </header>
 
   <main>
@@ -205,17 +216,106 @@
       $("uptime").textContent = uptime(m.uptimeSeconds);
     }
 
+    // ===================== Live connection (WebSocket) =====================
+    let ws = null;
+    let wsAttempt = 0;
+    let pollTimer = null;
+    let pingTimer = null;
+    let viewers = 0;
+    let latencyMs = null;
+
+    function setConn(state) {
+      const texts = {
+        connecting: "Connecting…",
+        live: `Live${latencyMs !== null ? ` · ${latencyMs} ms` : ""}${viewers > 1 ? ` · ${viewers} viewers` : ""}`,
+        reconnecting: "Reconnecting…",
+        polling: "Polling (live connection lost)",
+        offline: "Can't reach the server",
+      };
+      $("status").dataset.state = state;
+      $("conn-text").textContent = texts[state];
+    }
+
+    function markUpdated() {
+      $("updated").textContent = `Updated ${new Date().toLocaleTimeString("en-US")}`;
+    }
+
+    // Fallback: the phase 1 approach, used only while the WebSocket is down.
     async function refreshLive() {
       try {
         const res = await fetch("/api/metrics", { cache: "no-store" });
         if (!res.ok) throw new Error(res.status);
         renderLive(await res.json());
-        $("status").textContent = `Updated ${new Date().toLocaleTimeString("en-US")}`;
-        $("status").className = "";
+        markUpdated();
+        if ($("status").dataset.state === "offline") setConn("polling");
       } catch {
-        $("status").textContent = "Can't reach the server";
-        $("status").className = "offline";
+        setConn("offline");
       }
+    }
+    function startPolling() {
+      if (pollTimer) return;
+      refreshLive();
+      pollTimer = setInterval(refreshLive, 2000);
+    }
+    function stopPolling() {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+
+    // The browser sends a ping with its own clock; the server echoes it back.
+    // Round-trip time = now - t. This is the "bidirectional" part of WebSockets.
+    function sendPing() {
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping", t: performance.now() }));
+    }
+
+    function connectLive() {
+      const scheme = location.protocol === "https:" ? "wss" : "ws"; // wss = WebSocket over TLS
+      ws = new WebSocket(`${scheme}://${location.host}/ws`);
+
+      ws.addEventListener("open", () => {
+        wsAttempt = 0;
+        stopPolling();
+        setConn("live");
+        sendPing();
+        pingTimer = setInterval(sendPing, 10000);
+      });
+
+      ws.addEventListener("message", (ev) => {
+        const msg = JSON.parse(ev.data);
+        switch (msg.type) {
+          case "sample":
+            viewers = msg.viewers;
+            renderLive(msg.data);
+            markUpdated();
+            break;
+          case "viewers":
+            viewers = msg.count;
+            break;
+          case "pong":
+            latencyMs = Math.round(performance.now() - msg.t);
+            break;
+        }
+        if ($("status").dataset.state === "live") setConn("live");
+      });
+
+      // "close" also fires after "error", so all reconnection logic lives here.
+      ws.addEventListener("close", () => {
+        clearInterval(pingTimer);
+        ws = null;
+        latencyMs = null;
+        wsAttempt++;
+        // Exponential backoff (1 s, 2 s, 4 s... max 30 s) with random "jitter":
+        // if the server restarts, 20 open tabs won't all reconnect at the exact same instant.
+        const base = Math.min(30000, 1000 * 2 ** (wsAttempt - 1));
+        const delay = base / 2 + Math.random() * (base / 2);
+        if (wsAttempt >= 3) {
+          startPolling(); // keep the dashboard alive while we keep retrying in the background
+          if ($("status").dataset.state !== "offline") setConn("polling");
+        } else {
+          setConn("reconnecting");
+        }
+        setTimeout(connectLive, delay);
+      });
     }
 
     // ===================== History charts =====================
@@ -432,9 +532,8 @@
       });
     });
 
-    // Live cards: poll every 2 s (phase 3 replaces this with WebSockets). History: every 30 s.
-    refreshLive();
-    setInterval(refreshLive, 2000);
+    // Live cards: pushed by the server over a WebSocket. History: refreshed every 30 s.
+    connectLive();
     refreshHistory();
     setInterval(refreshHistory, 30000);
   </script>

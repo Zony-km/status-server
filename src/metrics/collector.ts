@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { config } from "../config.js";
 import type { Snapshot } from "../types.js";
 import { computeUsage, readCpuTimes, readLoadAvg, type CpuTimes } from "./cpu.js";
@@ -10,8 +11,11 @@ import { readTemperatures } from "./temps.js";
  * The collector takes a sample every `sampleIntervalMs` and keeps the latest one.
  * API requests read that sample instead of touching /proc every time:
  * this way 100 people watching the dashboard don't trigger 100 reads per second.
+ *
+ * It also emits a "sample" event after each one, so other parts of the app
+ * (like the WebSocket hub) can react without the collector knowing they exist.
  */
-export class Collector {
+export class Collector extends EventEmitter<{ sample: [Snapshot] }> {
   private prevCpu: CpuTimes[] | null = null;
   private latest: Snapshot | null = null;
   private timer: NodeJS.Timeout | null = null;
@@ -70,5 +74,6 @@ export class Collector {
     };
     this.prevCpu = cpuTimes;
     this.lastSampleAt = Date.now();
+    this.emit("sample", this.latest);
   }
 }
