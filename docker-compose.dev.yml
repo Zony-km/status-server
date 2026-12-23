@@ -1,0 +1,41 @@
+# Local development stack (e.g. on a Mac with OrbStack):
+#   docker compose -f docker-compose.dev.yml up --build
+# Then open http://localhost:3000
+#
+# Differences from docker-compose.yml (production):
+#   - publishes port 3000 so you can open it in your browser
+#   - no host bind mounts (macOS has no /opt/zony-status, /srv or /etc/hostname to share)
+#   - PostgreSQL data lives in a named Docker volume; wipe it with:
+#       docker compose -f docker-compose.dev.yml down -v
+
+services:
+  zony-status:
+    build: .
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - PERSIST_INTERVAL_MS=10000
+      - PGHOST=postgres
+      - PGUSER=zony
+      - PGDATABASE=zony_status
+      - PGPASSWORD=dev-password-not-secret
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      - POSTGRES_USER=zony
+      - POSTGRES_DB=zony_status
+      - POSTGRES_PASSWORD=dev-password-not-secret
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zony -d zony_status"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:

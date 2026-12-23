@@ -8,6 +8,9 @@
     :root {
       --bg: #0b0b10; --card: #15151d; --border: #26263a; --text: #e9e9f1;
       --muted: #8b8ba3; --ok: #3ecf8e; --warn: #f5b942; --bad: #f2555a; --accent: #8b6cff;
+      /* Chart series (validated for color-vision deficiency and contrast on --card) */
+      --series-cpu: #338ced; --series-nvme: #e76624; --series-mem: #00a888;
+      --grid: #2a2a38; --axis: #474757;
     }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
@@ -17,10 +20,10 @@
     header h1 span { color: var(--accent); }
     #status { color: var(--muted); font-size: 0.9rem; }
     #status.offline { color: var(--bad); }
-    main { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; padding: 16px 32px 32px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px; padding: 16px 32px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; min-width: 0; }
     .card h2 { margin: 0 0 12px; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
-    .big { font-size: 2.4rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .big { font-size: 2.4rem; font-weight: 700; }
     .sub { color: var(--muted); font-size: 0.9rem; margin-top: 4px; font-variant-numeric: tabular-nums; }
     .bar { height: 8px; background: #22222f; border-radius: 99px; overflow: hidden; margin: 8px 0 4px; }
     .bar > div { height: 100%; border-radius: 99px; background: var(--ok); transition: width 0.4s ease; }
@@ -32,6 +35,29 @@
     .core > span { position: absolute; inset: 0; display: grid; place-items: center; font-size: 0.7rem; color: var(--text); }
     .temps { display: grid; gap: 8px; }
     .empty { color: var(--muted); font-size: 0.9rem; }
+
+    /* ---------- History ---------- */
+    .section-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+                    padding: 16px 32px 0; }
+    .section-head h2 { margin: 0; font-size: 1.1rem; }
+    .ranges { display: inline-flex; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 3px; }
+    .ranges button { background: none; border: 0; color: var(--muted); font: inherit; font-size: 0.85rem;
+                     padding: 6px 14px; border-radius: 7px; cursor: pointer; }
+    .ranges button:hover { color: var(--text); background: #1e1e29; }
+    .ranges button[aria-pressed="true"] { color: var(--text); background: #26263a; font-weight: 600; }
+    .charts { grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }
+    @media (max-width: 600px) { header, .grid, .section-head { padding-left: 16px; padding-right: 16px; } details { margin: 0 16px 24px; } }
+    .chart-box { position: relative; height: 220px; }
+    .chart-note { position: absolute; inset: 0; display: none; place-items: center; text-align: center;
+                  color: var(--muted); font-size: 0.9rem; padding: 0 24px; }
+    .chart-note.visible { display: grid; }
+    details { margin: 0 32px 32px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
+    summary { cursor: pointer; padding: 14px 20px; color: var(--muted); font-size: 0.9rem; }
+    .table-wrap { max-height: 320px; overflow: auto; padding: 0 20px 16px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+    th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--card); }
   </style>
 </head>
 <body>
@@ -41,44 +67,87 @@
   </header>
 
   <main>
-    <section class="card">
-      <h2>CPU</h2>
-      <div class="big" id="cpu">–</div>
-      <div class="sub" id="load">Load: –</div>
-      <div class="cores" id="cores"></div>
-    </section>
+    <div class="grid">
+      <section class="card">
+        <h2>CPU</h2>
+        <div class="big" id="cpu">–</div>
+        <div class="sub" id="load">Load: –</div>
+        <div class="cores" id="cores"></div>
+      </section>
 
-    <section class="card">
-      <h2>Memory</h2>
-      <div class="big" id="ram">–</div>
-      <div class="bar"><div id="ram-bar" style="width:0"></div></div>
-      <div class="sub" id="ram-sub">–</div>
-      <div class="item" style="margin-top:16px">
-        <div class="row"><span>Swap</span><span id="swap">–</span></div>
-        <div class="bar"><div id="swap-bar" style="width:0"></div></div>
+      <section class="card">
+        <h2>Memory</h2>
+        <div class="big" id="ram">–</div>
+        <div class="bar"><div id="ram-bar" style="width:0"></div></div>
+        <div class="sub" id="ram-sub">–</div>
+        <div class="item" style="margin-top:16px">
+          <div class="row"><span>Swap</span><span id="swap">–</span></div>
+          <div class="bar"><div id="swap-bar" style="width:0"></div></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Disks</h2>
+        <div id="disks"><div class="empty">No data</div></div>
+      </section>
+
+      <section class="card">
+        <h2>Temperatures</h2>
+        <div class="temps" id="temps"><div class="empty">No sensors</div></div>
+      </section>
+
+      <section class="card">
+        <h2>System</h2>
+        <div class="big" id="uptime" style="font-size:1.6rem">–</div>
+        <div class="sub">uptime</div>
+      </section>
+    </div>
+
+    <div class="section-head">
+      <h2>History</h2>
+      <div class="ranges" role="group" aria-label="Time range">
+        <button data-range="1h" aria-pressed="true">1h</button>
+        <button data-range="6h" aria-pressed="false">6h</button>
+        <button data-range="24h" aria-pressed="false">24h</button>
+        <button data-range="7d" aria-pressed="false">7d</button>
       </div>
-    </section>
+    </div>
 
-    <section class="card">
-      <h2>Disks</h2>
-      <div id="disks"><div class="empty">No data</div></div>
-    </section>
+    <div class="grid charts">
+      <section class="card">
+        <h2>CPU usage (%)</h2>
+        <div class="chart-box"><canvas id="chart-cpu" aria-label="CPU usage over time" role="img"></canvas>
+          <div class="chart-note"></div></div>
+      </section>
+      <section class="card">
+        <h2>Memory usage (%)</h2>
+        <div class="chart-box"><canvas id="chart-mem" aria-label="Memory usage over time" role="img"></canvas>
+          <div class="chart-note"></div></div>
+      </section>
+      <section class="card">
+        <h2>Temperatures (°C)</h2>
+        <div class="chart-box"><canvas id="chart-temp" aria-label="CPU and NVMe temperature over time" role="img"></canvas>
+          <div class="chart-note"></div></div>
+      </section>
+    </div>
 
-    <section class="card">
-      <h2>Temperatures</h2>
-      <div class="temps" id="temps"><div class="empty">No sensors</div></div>
-    </section>
-
-    <section class="card">
-      <h2>System</h2>
-      <div class="big" id="uptime" style="font-size:1.6rem">–</div>
-      <div class="sub">uptime</div>
-    </section>
+    <details id="table-view">
+      <summary>Show data table</summary>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time</th><th>CPU avg</th><th>CPU peak</th><th>Memory</th><th>CPU temp</th><th>CPU temp peak</th><th>NVMe temp</th></tr></thead>
+          <tbody id="table-body"></tbody>
+        </table>
+      </div>
+    </details>
   </main>
 
+  <script src="/vendor/chart.js/chart.umd.min.js"></script>
   <script>
     const $ = (id) => document.getElementById(id);
+    const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
+    // ===================== Live cards =====================
     function bytes(n) {
       const u = ["B", "KB", "MB", "GB", "TB"];
       let i = 0;
@@ -100,7 +169,7 @@
       el.style.background = color(pct, warn, bad);
     }
 
-    function render(m) {
+    function renderLive(m) {
       $("host").textContent = m.hostname;
       document.title = `${m.cpu.usage.toFixed(0)}% · ${m.hostname}`;
 
@@ -136,11 +205,11 @@
       $("uptime").textContent = uptime(m.uptimeSeconds);
     }
 
-    async function refresh() {
+    async function refreshLive() {
       try {
         const res = await fetch("/api/metrics", { cache: "no-store" });
         if (!res.ok) throw new Error(res.status);
-        render(await res.json());
+        renderLive(await res.json());
         $("status").textContent = `Updated ${new Date().toLocaleTimeString("en-US")}`;
         $("status").className = "";
       } catch {
@@ -149,9 +218,208 @@
       }
     }
 
-    // Phase 1: poll every 2 s. In phase 3 this is replaced with WebSockets.
-    refresh();
-    setInterval(refresh, 2000);
+    // ===================== History charts =====================
+    let currentRange = "1h";
+    let lastHistory = null;
+
+    const fmtTime = (ms) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    const fmtDay = (ms) => new Date(ms).toLocaleDateString("en-US", { weekday: "short", day: "numeric" });
+    const fmtFull = (ms) => new Date(ms).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
+    const fmtTick = (ms) => (currentRange === "7d" ? fmtDay(ms) : fmtTime(ms));
+    // Tick spacing per range, aligned to the local clock (e.g. every full hour), not to arbitrary milliseconds.
+    const TICK_STEP_MS = { "1h": 10 * 60e3, "6h": 60 * 60e3, "24h": 4 * 60 * 60e3, "7d": 24 * 60 * 60e3 };
+    function alignedTicks(min, max) {
+      const step = TICK_STEP_MS[currentRange];
+      const tzOffset = new Date(min).getTimezoneOffset() * 60e3; // so days start at local midnight
+      let t = Math.ceil((min - tzOffset) / step) * step + tzOffset;
+      const ticks = [];
+      for (; t <= max; t += step) ticks.push({ value: t });
+      return ticks;
+    }
+    const num = (v, unit) => (v === null || v === undefined ? "–" : `${v.toFixed(1)}${unit}`);
+
+    // Vertical hover line, so it's clear which moment the tooltip describes.
+    const crosshair = {
+      id: "crosshair",
+      afterDatasetsDraw(chart) {
+        const active = chart.tooltip?.getActiveElements?.() ?? [];
+        if (!active.length) return;
+        const x = active[0].element.x;
+        const { top, bottom } = chart.chartArea;
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.strokeStyle = css("--axis");
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke();
+        ctx.restore();
+      },
+    };
+
+    // Names each line at its last point (direct labels), so identity never relies on color alone.
+    const endLabels = {
+      id: "endLabels",
+      afterDatasetsDraw(chart) {
+        if (chart.data.datasets.length < 2) return;
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.font = "12px system-ui, -apple-system, sans-serif";
+        ctx.fillStyle = css("--text");
+        ctx.textBaseline = "middle";
+        chart.data.datasets.forEach((ds, i) => {
+          const meta = chart.getDatasetMeta(i);
+          const last = [...meta.data].reverse().find((p, j) => ds.data[meta.data.length - 1 - j]?.y != null);
+          if (last) ctx.fillText(ds.label, last.x + 6, last.y);
+        });
+        ctx.restore();
+      },
+    };
+
+    function makeChart(canvas, datasets, { unit, min, max, suggestedMin, suggestedMax, rightPad = 8 }) {
+      return new Chart(canvas, {
+        type: "line",
+        data: { datasets },
+        plugins: [crosshair, endLabels],
+        options: {
+          animation: false,
+          responsive: true,
+          maintainAspectRatio: false,
+          parsing: false,
+          normalized: true,
+          layout: { padding: { right: rightPad } },
+          interaction: { mode: "index", intersect: false },
+          elements: {
+            line: { borderWidth: 2, tension: 0 },
+            point: { radius: 0, hoverRadius: 4, hitRadius: 8, hoverBorderWidth: 2, hoverBorderColor: css("--card") },
+          },
+          scales: {
+            x: {
+              type: "linear",
+              grid: { display: false },
+              border: { color: css("--axis") },
+              ticks: { color: css("--muted"), maxRotation: 0, autoSkip: true, callback: (v) => fmtTick(v) },
+              afterBuildTicks: (axis) => { axis.ticks = alignedTicks(axis.min, axis.max); },
+            },
+            y: {
+              min, max, suggestedMin, suggestedMax,
+              grid: { color: css("--grid") },
+              border: { display: false },
+              ticks: { color: css("--muted"), maxTicksLimit: 5, callback: (v) => `${v}${unit}` },
+            },
+          },
+          plugins: {
+            legend: {
+              display: datasets.length > 1,
+              align: "start",
+              labels: { color: css("--muted"), boxWidth: 12, boxHeight: 2, font: { size: 12 } },
+            },
+            tooltip: {
+              backgroundColor: "#1f1f2b",
+              borderColor: "rgba(255,255,255,0.1)",
+              borderWidth: 1,
+              titleColor: css("--text"),
+              bodyColor: css("--text"),
+              padding: 10,
+              boxWidth: 10, boxHeight: 2,
+              callbacks: {
+                title: (items) => fmtFull(items[0].parsed.x),
+                label: (c) => {
+                  const peak = c.raw.peak != null ? `  (peak ${num(c.raw.peak, unit)})` : "";
+                  return ` ${c.dataset.label}: ${num(c.parsed.y, unit)}${peak}`;
+                },
+              },
+            },
+          },
+        },
+      });
+    }
+
+    const line = (label, cssVar) => ({ label, data: [], borderColor: css(cssVar), backgroundColor: css(cssVar), spanGaps: false });
+
+    const charts = {
+      cpu: makeChart($("chart-cpu"), [line("CPU", "--series-cpu")], { unit: "%", min: 0, max: 100 }),
+      mem: makeChart($("chart-mem"), [line("Memory", "--series-mem")], { unit: "%", min: 0, max: 100 }),
+      temp: makeChart($("chart-temp"), [line("CPU", "--series-cpu"), line("NVMe", "--series-nvme")],
+        { unit: " °C", suggestedMin: 20, suggestedMax: 70, rightPad: 44 }),
+    };
+
+    /**
+     * Turns API points into Chart.js points. If the server was off for a while, buckets are missing:
+     * we insert a null so the line breaks instead of drawing a fake straight line across the gap.
+     */
+    function toSeries(points, bucketMs, key, peakKey) {
+      const out = [];
+      let prev = null;
+      for (const p of points) {
+        const x = Date.parse(p.t);
+        if (prev !== null && x - prev > bucketMs * 1.5) out.push({ x: prev + bucketMs, y: null });
+        out.push({ x, y: p[key], peak: peakKey ? p[peakKey] : null });
+        prev = x;
+      }
+      return out;
+    }
+
+    function setNote(chart, text) {
+      const note = chart.canvas.parentElement.querySelector(".chart-note");
+      note.textContent = text ?? "";
+      note.classList.toggle("visible", Boolean(text));
+    }
+
+    function renderHistory(h) {
+      const bucketMs = h.bucketSeconds * 1000;
+      const now = Date.now();
+      const rangeMs = { "1h": 3600e3, "6h": 21600e3, "24h": 86400e3, "7d": 604800e3 }[h.range];
+
+      charts.cpu.data.datasets[0].data = toSeries(h.points, bucketMs, "cpu", "cpuMax");
+      charts.mem.data.datasets[0].data = toSeries(h.points, bucketMs, "mem");
+      charts.temp.data.datasets[0].data = toSeries(h.points, bucketMs, "cpuTemp", "cpuTempMax");
+      charts.temp.data.datasets[1].data = toSeries(h.points, bucketMs, "nvmeTemp");
+
+      const noTemps = h.points.every((p) => p.cpuTemp === null && p.nvmeTemp === null);
+      for (const [name, chart] of Object.entries(charts)) {
+        chart.options.scales.x.min = now - rangeMs;
+        chart.options.scales.x.max = now;
+        if (h.points.length < 2) setNote(chart, "Collecting data… the history appears after a few minutes.");
+        else if (name === "temp" && noTemps) setNote(chart, "No temperature sensors on this machine.");
+        else setNote(chart, null);
+        chart.update();
+      }
+
+      $("table-body").innerHTML = [...h.points].reverse().map((p) => `<tr>
+        <td>${fmtFull(Date.parse(p.t))}</td><td>${num(p.cpu, "%")}</td><td>${num(p.cpuMax, "%")}</td>
+        <td>${num(p.mem, "%")}</td><td>${num(p.cpuTemp, " °C")}</td><td>${num(p.cpuTempMax, " °C")}</td>
+        <td>${num(p.nvmeTemp, " °C")}</td></tr>`).join("");
+    }
+
+    async function refreshHistory() {
+      try {
+        const res = await fetch(`/api/history?range=${currentRange}`, { cache: "no-store" });
+        const body = await res.json();
+        if (!res.ok) {
+          Object.values(charts).forEach((c) => setNote(c, body.database === "disabled"
+            ? "History is disabled: no database configured."
+            : "Database unavailable. Retrying…"));
+          return;
+        }
+        lastHistory = body;
+        renderHistory(body);
+      } catch {
+        Object.values(charts).forEach((c) => setNote(c, "Can't reach the server."));
+      }
+    }
+
+    document.querySelectorAll(".ranges button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        currentRange = btn.dataset.range;
+        document.querySelectorAll(".ranges button").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+        refreshHistory();
+      });
+    });
+
+    // Live cards: poll every 2 s (phase 3 replaces this with WebSockets). History: every 30 s.
+    refreshLive();
+    setInterval(refreshLive, 2000);
+    refreshHistory();
+    setInterval(refreshHistory, 30000);
   </script>
 </body>
 </html>

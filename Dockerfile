@@ -25,6 +25,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=build /app/dist ./dist
 COPY public ./public
+COPY migrations ./migrations
 
 # Never run as root inside the container.
 USER node

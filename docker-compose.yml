@@ -1,15 +1,29 @@
 # docker-compose.yml used by Coolify to deploy zony-status on zony-server.
-# There's no "ports:" section on purpose: Coolify connects the container to Traefik
-# through its internal network, so port 3000 doesn't need to be published on the server.
+# There's no "ports:" section on purpose: Coolify connects the containers to Traefik
+# through its internal network, so nothing needs to be published on the server.
+#
+# Required variable (set it in Coolify > Environment Variables, never commit it):
+#   POSTGRES_PASSWORD
 
 services:
   zony-status:
     build: .
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy   # wait until PostgreSQL accepts connections
     environment:
       - SAMPLE_INTERVAL_MS=2000
+      - PERSIST_INTERVAL_MS=10000
+      - RETENTION_DAYS=7
       - HOSTNAME_FILE=/host/etc/hostname
       - DISKS=System:/host/disks/system,Data:/host/disks/data
+      # node-postgres reads these standard variables on its own.
+      # "postgres" is the service name below: Docker's internal DNS resolves it.
+      - PGHOST=postgres
+      - PGUSER=zony
+      - PGDATABASE=zony_status
+      - PGPASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     volumes:
       # Principle of least privilege: an EMPTY folder that lives on a disk is enough to measure it.
       # We don't mount "/" entirely, so the container can't read your files.
@@ -27,3 +41,24 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=zony
+      - POSTGRES_DB=zony_status
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      # Data lives on the NVMe, outside Docker: it survives redeploys and even reinstalling the OS.
+      # PostgreSQL 18+ images expect the mount at /var/lib/postgresql (not .../data);
+      # the data itself ends up in /srv/zony-status/postgres/18/docker.
+      - /srv/zony-status/postgres:/var/lib/postgresql
+    # No hardening flags here: the official image's entrypoint needs root briefly
+    # to fix folder ownership before dropping to the "postgres" user.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zony -d zony_status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
