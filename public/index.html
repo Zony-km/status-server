@@ -256,20 +256,37 @@
     };
 
     // Names each line at its last point (direct labels), so identity never relies on color alone.
+    // When two lines end close together, labels are pushed apart so they never overlap.
     const endLabels = {
       id: "endLabels",
       afterDatasetsDraw(chart) {
         if (chart.data.datasets.length < 2) return;
+        const MIN_GAP = 15; // px between label centers (12 px font + breathing room)
+        const labels = [];
+        chart.data.datasets.forEach((ds, i) => {
+          const meta = chart.getDatasetMeta(i);
+          for (let j = meta.data.length - 1; j >= 0; j--) {
+            if (ds.data[j]?.y != null) {
+              labels.push({ text: ds.label, x: meta.data[j].x + 6, y: meta.data[j].y });
+              break;
+            }
+          }
+        });
+        // Sort top to bottom, then push each label down if it's too close to the one above.
+        labels.sort((a, b) => a.y - b.y);
+        for (let k = 1; k < labels.length; k++) {
+          labels[k].y = Math.max(labels[k].y, labels[k - 1].y + MIN_GAP);
+        }
+        // If that pushed the last label below the plot, shift the whole stack back up.
+        const overflow = labels.length ? labels[labels.length - 1].y - chart.chartArea.bottom : 0;
+        if (overflow > 0) labels.forEach((l) => (l.y -= overflow));
+
         const ctx = chart.ctx;
         ctx.save();
         ctx.font = "12px system-ui, -apple-system, sans-serif";
         ctx.fillStyle = css("--text");
         ctx.textBaseline = "middle";
-        chart.data.datasets.forEach((ds, i) => {
-          const meta = chart.getDatasetMeta(i);
-          const last = [...meta.data].reverse().find((p, j) => ds.data[meta.data.length - 1 - j]?.y != null);
-          if (last) ctx.fillText(ds.label, last.x + 6, last.y);
-        });
+        labels.forEach((l) => ctx.fillText(l.text, l.x, l.y));
         ctx.restore();
       },
     };
