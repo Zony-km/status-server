@@ -1,3 +1,4 @@
+import type { ContainersSnapshot } from "../docker/types.js";
 import type { Snapshot } from "../types.js";
 
 /**
@@ -8,6 +9,7 @@ import type { Snapshot } from "../types.js";
 /** Server → browser */
 export type ServerMessage =
   | { type: "sample"; data: Snapshot; viewers: number } // a new metrics sample
+  | { type: "containers"; data: ContainersSnapshot } // Docker containers changed (every few seconds)
   | { type: "viewers"; count: number } // someone connected or disconnected
   | { type: "pong"; t: number }; // reply to a client ping, echoing its timestamp
 

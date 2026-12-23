@@ -2,8 +2,9 @@
 # There's no "ports:" section on purpose: Coolify connects the containers to Traefik
 # through its internal network, so nothing needs to be published on the server.
 #
-# Required variable (set it in Coolify > Environment Variables, never commit it):
-#   POSTGRES_PASSWORD
+# Required variables (set them in Coolify > Environment Variables, never commit them):
+#   POSTGRES_PASSWORD   random secret, e.g. `openssl rand -hex 32`
+#   DOCKER_GID          the host's docker group ID: `getent group docker | cut -d: -f3`
 
 services:
   zony-status:
@@ -12,6 +13,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy   # wait until PostgreSQL accepts connections
+      docker-proxy:
+        condition: service_healthy
     environment:
       - SAMPLE_INTERVAL_MS=2000
       - PERSIST_INTERVAL_MS=10000
@@ -24,6 +27,9 @@ services:
       - PGUSER=zony
       - PGDATABASE=zony_status
       - PGPASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      # The app never touches the Docker socket: it talks to the read-only proxy below.
+      - DOCKER_HOST=http://docker-proxy:2375
+      - DOCKER_INTERVAL_MS=5000
     volumes:
       # Principle of least privilege: an EMPTY folder that lives on a disk is enough to measure it.
       # We don't mount "/" entirely, so the container can't read your files.
@@ -62,3 +68,45 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # Docker socket proxy.
+  # Access to /var/run/docker.sock is equivalent to root on the host: whoever can
+  # talk to it can start a privileged container and mount the whole disk. ":ro" on
+  # the mount does NOT prevent that; it only stops the file itself from being replaced.
+  # So the socket is mounted ONLY here, and this proxy lets through exactly two
+  # read-only routes, only for requests coming from the zony-status container.
+  # Everything else (inspect -> env vars and passwords, logs, exec, start/stop,
+  # create, delete, images, ...) is rejected. Never publish its port.
+  # ---------------------------------------------------------------------------
+  docker-proxy:
+    image: wollomatic/socket-proxy:1.14.0
+    restart: unless-stopped
+    # "nobody" user + the host's docker group: enough to read the socket, nothing more.
+    user: "65534:${DOCKER_GID:?DOCKER_GID is required}"
+    mem_limit: 64m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - '-loglevel=info'
+      - '-listenip=0.0.0.0'
+      # Only this hostname may connect. It's resolved on every request, so redeploys
+      # (which give the app a new IP) keep working.
+      - '-allowfrom=zony-status'
+      # Allowed GET routes (Go regex, anchored with ^...$ automatically).
+      # Anything not listed is denied, and every other HTTP method is denied too.
+      - '-allowGET=/(v1\.[0-9]+/)?containers/json'
+      - '-allowGET=/(v1\.[0-9]+/)?containers/[0-9a-f]{64}/stats'
+      - '-allowhealthcheck'
+      - '-watchdoginterval=3600'     # check hourly that the Docker socket still answers...
+      - '-stoponwatchdog'            # ...and exit if not, so Docker restarts the proxy
+      - '-shutdowngracetime=5'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD", "./healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 2

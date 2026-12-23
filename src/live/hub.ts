@@ -1,4 +1,5 @@
 import type { WebSocket } from "ws";
+import type { ContainersSnapshot } from "../docker/types.js";
 import type { Snapshot } from "../types.js";
 import { parseClientMessage, type ServerMessage } from "./protocol.js";
 
@@ -7,6 +8,13 @@ export interface SampleSource {
   getLatest(): Snapshot | null;
   on(event: "sample", listener: (s: Snapshot) => void): unknown;
   off(event: "sample", listener: (s: Snapshot) => void): unknown;
+}
+
+/** Optional second source: the Docker monitor. */
+export interface ContainerSource {
+  getLatest(): ContainersSnapshot | null;
+  on(event: "containers", listener: (s: ContainersSnapshot) => void): unknown;
+  off(event: "containers", listener: (s: ContainersSnapshot) => void): unknown;
 }
 
 export interface HubOptions {
@@ -31,6 +39,7 @@ export class LiveHub {
   constructor(
     private readonly source: SampleSource,
     private readonly opts: HubOptions = { heartbeatMs: 30_000, maxBufferedBytes: 1024 * 1024 },
+    private readonly containers: ContainerSource | null = null,
   ) {}
 
   get viewers(): number {
@@ -39,11 +48,13 @@ export class LiveHub {
 
   start(): void {
     this.source.on("sample", this.onSample);
+    this.containers?.on("containers", this.onContainers);
     this.heartbeat = setInterval(() => this.checkAlive(), this.opts.heartbeatMs);
   }
 
   stop(): void {
     this.source.off("sample", this.onSample);
+    this.containers?.off("containers", this.onContainers);
     if (this.heartbeat) clearInterval(this.heartbeat);
     // 1001 = "going away": tells browsers this is a planned shutdown, so they reconnect later.
     for (const socket of this.clients.keys()) socket.close(1001, "Server shutting down");
@@ -72,12 +83,18 @@ export class LiveHub {
     // Don't make a new viewer wait up to 2 s: send the latest sample right away.
     const latest = this.source.getLatest();
     if (latest) this.send(socket, JSON.stringify({ type: "sample", data: latest, viewers: this.viewers }));
+    const containers = this.containers?.getLatest();
+    if (containers) this.send(socket, JSON.stringify({ type: "containers", data: containers } satisfies ServerMessage));
     this.broadcast({ type: "viewers", count: this.viewers }, socket);
   }
 
   // Arrow function so `this` still points to the hub when the Collector calls it.
   private onSample = (snapshot: Snapshot): void => {
     this.broadcast({ type: "sample", data: snapshot, viewers: this.viewers });
+  };
+
+  private onContainers = (snapshot: ContainersSnapshot): void => {
+    this.broadcast({ type: "containers", data: snapshot });
   };
 
   /** Serializes the message ONCE and sends the same string to every client. */

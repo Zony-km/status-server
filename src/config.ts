@@ -35,6 +35,13 @@ export const config = {
   persistIntervalMs: Number(process.env.PERSIST_INTERVAL_MS ?? 10_000),
   /** Samples older than this are deleted. */
   retentionDays: Number(process.env.RETENTION_DAYS ?? 7),
+  /**
+   * Docker Engine API base URL, normally the socket proxy (http://docker-proxy:2375).
+   * The container card is disabled when it's not set.
+   */
+  dockerHost: process.env.DOCKER_HOST?.replace(/^tcp:\/\//, "http://") ?? null,
+  /** How often containers are polled. */
+  dockerIntervalMs: Number(process.env.DOCKER_INTERVAL_MS ?? 5000),
   /** Folder with the .sql migration files. */
   migrationsDir: process.env.MIGRATIONS_DIR ?? fileURLToPath(new URL("../migrations", import.meta.url)),
 };

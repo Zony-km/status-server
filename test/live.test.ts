@@ -186,3 +186,37 @@ test("a client that answers with pong stays connected", () => {
   assert.ok(!calls.includes("terminate"));
   assert.equal(h.viewers, 1);
 });
+
+// ---------- Containers channel ----------
+
+test("container snapshots are sent on connect and broadcast when they change", async () => {
+  const samples = new FakeSource();
+  const containers = Object.assign(new EventEmitter(), {
+    latest: { status: "ok", timestamp: "t0", containers: [] } as any,
+    getLatest() {
+      return this.latest;
+    },
+  });
+  const h = new LiveHub(samples, { heartbeatMs: 60_000, maxBufferedBytes: 1024 * 1024 }, containers as any);
+  h.start();
+  const a2 = Fastify();
+  await a2.register(fastifyWebsocket);
+  a2.get("/ws", { websocket: true }, (socket) => h.add(socket));
+  await a2.listen({ port: 0, host: "127.0.0.1" });
+  const c = connect(`ws://127.0.0.1:${(a2.server.address() as AddressInfo).port}/ws`);
+  await c.opened;
+  assert.equal((await c.next()).type, "sample");
+  const initial = await c.next();
+  assert.equal(initial.type, "containers");
+  assert.equal(initial.data.timestamp, "t0");
+
+  containers.emit("containers", { status: "ok", timestamp: "t1", containers: [] });
+  const update = await c.next();
+  assert.equal(update.type, "containers");
+  assert.equal(update.data.timestamp, "t1");
+
+  c.ws.close();
+  await c.closed;
+  h.stop();
+  await a2.close();
+});

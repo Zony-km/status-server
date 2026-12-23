@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "./config.js";
 import { createPool, type Pool } from "./db/pool.js";
+import { DockerClient } from "./docker/client.js";
+import { DockerMonitor } from "./docker/monitor.js";
 import { migrate } from "./db/migrate.js";
 import { queryHistory, RANGE_KEYS, type RangeKey } from "./history/query.js";
 import { Recorder } from "./history/recorder.js";
@@ -15,7 +17,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } });
 const collector = new Collector();
-const hub = new LiveHub(collector);
+const docker = config.dockerHost ? new DockerMonitor(new DockerClient(config.dockerHost), config.dockerIntervalMs) : null;
+const hub = new LiveHub(collector, undefined, docker);
 
 type DbState = "disabled" | "connecting" | "ok" | "error";
 let dbState: DbState = config.historyEnabled ? "connecting" : "disabled";
@@ -44,6 +47,12 @@ app.get("/api/metrics", async (_req, reply) => {
   const snapshot = collector.getLatest();
   if (!snapshot) return reply.code(503).send({ error: "No samples yet" });
   return snapshot;
+});
+
+// Docker containers (latest poll). Also pushed over the WebSocket.
+app.get("/api/containers", async (_req, reply) => {
+  if (!docker) return reply.code(503).send({ error: "Container monitoring is disabled (DOCKER_HOST not set)" });
+  return docker.getLatest() ?? reply.code(503).send({ error: "No data yet" });
 });
 
 // Aggregated history. Fastify validates `range` against the schema before the handler runs.
@@ -75,7 +84,13 @@ app.get("/health", async (_req, reply) => {
   const database = dbState === "ok" && recorder && !recorder.isHealthy() ? "error" : dbState;
   return reply
     .code(ok ? 200 : 503)
-    .send({ ok, lastSampleAgeMs: Number.isFinite(ageMs) ? ageMs : null, database, viewers: hub.viewers });
+    .send({
+      ok,
+      lastSampleAgeMs: Number.isFinite(ageMs) ? ageMs : null,
+      database,
+      docker: docker ? (docker.getLatest()?.status ?? "connecting") : "disabled",
+      viewers: hub.viewers,
+    });
 });
 
 /** Runs migrations and starts recording. Retries with exponential backoff (1 s, 2 s, 4 s... max 30 s). */
@@ -98,6 +113,7 @@ async function connectDatabase(attempt = 1): Promise<void> {
 async function main() {
   await collector.start();
   hub.start();
+  docker?.start();
   await app.listen({ port: config.port, host: "0.0.0.0" });
   app.log.info(`Measuring disks: ${config.disks.map((d) => `${d.name}=${d.path}`).join(", ")}`);
 
@@ -117,6 +133,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
     app.log.info(`Received ${signal}, shutting down...`);
     collector.stop();
     hub.stop();
+    docker?.stop();
     recorder?.stop();
     await app.close();
     await pool?.end();

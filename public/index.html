@@ -42,6 +42,37 @@
     .temps { display: grid; gap: 8px; }
     .empty { color: var(--muted); font-size: 0.9rem; }
 
+    /* ---------- Containers ---------- */
+    .containers-card { margin: 0 32px; }
+    .containers-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+    .containers-head h2 { margin: 0; }
+    #containers-summary { color: var(--muted); font-size: 0.85rem; }
+    .ctable-wrap { overflow-x: auto; }
+    .ctable { width: 100%; border-collapse: collapse; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+    .ctable th, .ctable th:first-child { text-align: left; color: var(--muted); font-weight: 500; font-size: 0.8rem; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    .ctable td { padding: 10px; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: middle; text-align: left; }
+    .ctable tr:last-child td { border-bottom: 0; }
+    .ctable .num, .ctable th.num { text-align: right; }
+    .ctable .muted { color: var(--muted); }
+    .ctable .stopped td { color: var(--muted); }
+    .cname { font-weight: 600; }
+    .cimage { color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; padding: 3px 9px; border-radius: 99px;
+             background: #22222f; color: var(--text); }
+    .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .badge.good::before { background: var(--ok); }
+    .badge.warn::before { background: var(--warn); }
+    .badge.bad { background: rgba(242, 85, 90, 0.14); }
+    .badge.bad::before { background: var(--bad); }
+    .cpu-cell { display: inline-flex; align-items: center; gap: 8px; justify-content: flex-end; }
+    .mini-bar { width: 48px; height: 4px; background: #22222f; border-radius: 99px; overflow: hidden; }
+    .mini-bar > div { height: 100%; background: var(--accent); border-radius: 99px; }
+    @media (max-width: 600px) {
+      .containers-card { margin: 0 16px; }
+      .mini-bar, .cimage { display: none; }
+      .ctable td, .ctable th { padding: 8px 6px; }
+    }
+
     /* ---------- History ---------- */
     .section-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
                     padding: 16px 32px 0; }
@@ -113,6 +144,19 @@
         <div class="sub">uptime</div>
       </section>
     </div>
+
+    <section class="card containers-card">
+      <div class="containers-head">
+        <h2>Containers</h2>
+        <span id="containers-summary">–</span>
+      </div>
+      <div class="ctable-wrap">
+        <table class="ctable">
+          <thead><tr><th>Status</th><th>Name</th><th class="num" title="Same scale as docker stats: 100% = one full core">CPU</th><th class="num">Memory</th><th>Uptime</th></tr></thead>
+          <tbody id="containers-body"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
 
     <div class="section-head">
       <h2>History</h2>
@@ -216,6 +260,71 @@
       $("uptime").textContent = uptime(m.uptimeSeconds);
     }
 
+    // ===================== Containers =====================
+    const escapeHtml = (v) => String(v).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+
+    // Status is never shown by color alone: every badge also has a text label.
+    function badgeFor(c) {
+      if (c.health === "unhealthy") return ["bad", "unhealthy"];
+      if (c.state === "restarting") return ["warn", "restarting"];
+      if (c.state === "dead") return ["bad", "dead"];
+      if (c.state === "paused") return ["warn", "paused"];
+      if (c.state !== "running") return ["", c.state];
+      if (c.health === "starting") return ["warn", "starting"];
+      if (c.health === "healthy") return ["good", "healthy"];
+      return ["good", "running"];
+    }
+
+    // "Up 3 hours (healthy)" -> "3 hours"; "Exited (137) 2 days ago" -> "exited 2 days ago"
+    function uptimeText(c) {
+      const up = c.status.match(/^Up (.+?)(?: \(.+\))?$/);
+      if (up) return up[1];
+      const exited = c.status.match(/^Exited \((\d+)\) (.+)$/);
+      if (exited) return `stopped ${exited[2]} (code ${exited[1]})`;
+      return c.status;
+    }
+
+    function renderContainers(snap) {
+      const body = $("containers-body");
+      if (!snap.containers.length) {
+        body.innerHTML = `<tr><td colspan="5" class="muted">${snap.status === "error" ? "Can't reach Docker: " + escapeHtml(snap.error ?? "") : "No containers"}</td></tr>`;
+        $("containers-summary").textContent = "–";
+        return;
+      }
+      const running = snap.containers.filter((c) => c.state === "running").length;
+      const unhealthy = snap.containers.filter((c) => c.health === "unhealthy").length;
+      const stopped = snap.containers.length - running;
+      $("containers-summary").textContent = [
+        `${running} running`,
+        unhealthy ? `${unhealthy} unhealthy` : null,
+        stopped ? `${stopped} stopped` : null,
+        snap.status === "error" ? "⚠ data may be stale" : null,
+      ].filter(Boolean).join(" · ");
+
+      body.innerHTML = snap.containers.map((c) => {
+        const [cls, label] = badgeFor(c);
+        const cpu = c.cpuPercent === null ? "–" : `${c.cpuPercent.toFixed(1)}%`;
+        const cpuBar = c.cpuPercent === null ? "" : `<div class="mini-bar"><div style="width:${Math.min(100, c.cpuPercent)}%"></div></div>`;
+        const mem = c.memUsedBytes === null ? "–" : bytes(c.memUsedBytes);
+        return `<tr class="${c.state === "running" ? "" : "stopped"}">
+          <td><span class="badge ${cls}">${escapeHtml(label)}</span></td>
+          <td><div class="cname">${escapeHtml(c.name)}</div><div class="cimage">${escapeHtml(c.image)}</div></td>
+          <td class="num"><span class="cpu-cell">${cpuBar}${cpu}</span></td>
+          <td class="num">${mem}</td>
+          <td class="muted">${escapeHtml(uptimeText(c))}</td>
+        </tr>`;
+      }).join("");
+    }
+
+    async function refreshContainers() {
+      try {
+        const res = await fetch("/api/containers", { cache: "no-store" });
+        const body = await res.json();
+        if (res.ok) renderContainers(body);
+        else $("containers-body").innerHTML = `<tr><td colspan="5" class="muted">${escapeHtml(body.error)}</td></tr>`;
+      } catch { /* the connection indicator already shows the problem */ }
+    }
+
     // ===================== Live connection (WebSocket) =====================
     let ws = null;
     let wsAttempt = 0;
@@ -255,7 +364,12 @@
     function startPolling() {
       if (pollTimer) return;
       refreshLive();
-      pollTimer = setInterval(refreshLive, 2000);
+      refreshContainers();
+      let n = 0;
+      pollTimer = setInterval(() => {
+        refreshLive();
+        if (++n % 3 === 0) refreshContainers(); // containers change slower: every ~6 s
+      }, 2000);
     }
     function stopPolling() {
       clearInterval(pollTimer);
@@ -287,6 +401,9 @@
             viewers = msg.viewers;
             renderLive(msg.data);
             markUpdated();
+            break;
+          case "containers":
+            renderContainers(msg.data);
             break;
           case "viewers":
             viewers = msg.count;
@@ -534,6 +651,7 @@
 
     // Live cards: pushed by the server over a WebSocket. History: refreshed every 30 s.
     connectLive();
+    refreshContainers(); // first paint, and shows "disabled" if DOCKER_HOST isn't set
     refreshHistory();
     setInterval(refreshHistory, 30000);
   </script>

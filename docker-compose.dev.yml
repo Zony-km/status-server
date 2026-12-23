@@ -7,6 +7,8 @@
 #   - no host bind mounts (macOS has no /opt/zony-status, /srv or /etc/hostname to share)
 #   - PostgreSQL data lives in a named Docker volume; wipe it with:
 #       docker compose -f docker-compose.dev.yml down -v
+#   - the socket proxy runs as root, because the socket's group differs per machine;
+#     in production it runs as "nobody" with the host's docker group (DOCKER_GID)
 
 services:
   zony-status:
@@ -16,12 +18,15 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      docker-proxy:
+        condition: service_healthy
     environment:
       - PERSIST_INTERVAL_MS=10000
       - PGHOST=postgres
       - PGUSER=zony
       - PGDATABASE=zony_status
       - PGPASSWORD=dev-password-not-secret
+      - DOCKER_HOST=http://docker-proxy:2375
 
   postgres:
     image: postgres:18-alpine
@@ -36,6 +41,27 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  docker-proxy:
+    image: wollomatic/socket-proxy:1.14.0
+    user: "0:0"   # dev only, see the note at the top
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - '-listenip=0.0.0.0'
+      - '-allowfrom=zony-status'
+      - '-allowGET=/(v1\.[0-9]+/)?containers/json'
+      - '-allowGET=/(v1\.[0-9]+/)?containers/[0-9a-f]{64}/stats'
+      - '-allowhealthcheck'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD", "./healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
 volumes:
   pgdata:
