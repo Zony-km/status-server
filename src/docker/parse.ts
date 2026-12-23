@@ -9,14 +9,20 @@ export function cleanName(container: Pick<DockerContainer, "Names">): string {
   return raw.replace(/-[a-z0-9]{20,}(-\d{8}T\d{6})?$/, "") || raw;
 }
 
-/** "ghcr.io/coollabsio/coolify:4.7.13@sha256:abc..." -> "coollabsio/coolify:4.7.13" */
+/**
+ * "ghcr.io/coollabsio/coolify:4.7.13@sha256:abc..." -> "coollabsio/coolify:4.7.13"
+ * Coolify names the images it builds "<resource-id>_<service>:<git commit sha>":
+ * "vde9gntjckor7sorjkgbtra_zony-status:8857aa7c..." -> "zony-status:8857aa7",
+ * so you can tell which commit is running, just like `git log --oneline`.
+ */
 export function shortImage(image: string): string {
   const noDigest = image.split("@")[0] ?? image;
   const parts = noDigest.split("/");
   // Drop the registry host (it contains a dot or a port), keep "owner/name:tag".
   if (parts.length > 1 && /[.:]/.test(parts[0] ?? "")) parts.shift();
-  const short = parts.join("/");
-  // Images built locally by Coolify are named after a long ID: keep them readable.
+  let short = parts.join("/");
+  short = short.replace(/^[a-z0-9]{20,}_/, ""); // Coolify resource ID prefix
+  short = short.replace(/:([0-9a-f]{7})[0-9a-f]{33}$/, ":$1"); // full commit SHA -> short SHA
   return short.length > 40 ? `${short.slice(0, 37)}…` : short;
 }
 
@@ -24,7 +30,10 @@ export function shortImage(image: string): string {
  * Docker 29+ returns a structured Health field; older versions only have it
  * inside the Status text, so we fall back to parsing "(healthy)" / "(unhealthy)".
  */
-export function healthOf(container: Pick<DockerContainer, "Health" | "Status">): Health {
+export function healthOf(container: Pick<DockerContainer, "Health" | "Status" | "State">): Health {
+  // A stopped container keeps the last health result it had (often "unhealthy" from the
+  // moment it was killed). Health only means something while the container is running.
+  if (container.State !== "running") return "none";
   const structured = container.Health?.Status;
   if (structured === "healthy" || structured === "unhealthy" || structured === "starting") return structured;
   if (structured === "none") return "none";

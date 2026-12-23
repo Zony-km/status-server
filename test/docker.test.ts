@@ -31,17 +31,29 @@ test("shortImage drops the registry and digest", () => {
   assert.equal(shortImage("traefik:v3.6"), "traefik:v3.6");
 });
 
+test("shortImage cleans up images built by Coolify", () => {
+  assert.equal(
+    shortImage("vde9gntjckor7sorjkgbtra_zony-status:8857aa7a8d891375afe3e0a77af17a38094b5422"),
+    "zony-status:8857aa7",
+  );
+});
+
 test("healthOf prefers Docker 29's Health field", () => {
-  assert.equal(healthOf({ Health: { Status: "healthy" }, Status: "Up 6 seconds (healthy)" }), "healthy");
-  assert.equal(healthOf({ Health: { Status: "unhealthy" }, Status: "Up 21 seconds (unhealthy)" }), "unhealthy");
-  assert.equal(healthOf({ Health: { Status: "none" }, Status: "Up 22 seconds" }), "none");
+  assert.equal(healthOf({ State: "running", Health: { Status: "healthy" }, Status: "Up 6 seconds (healthy)" }), "healthy");
+  assert.equal(healthOf({ State: "running", Health: { Status: "unhealthy" }, Status: "Up 21 seconds (unhealthy)" }), "unhealthy");
+  assert.equal(healthOf({ State: "running", Health: { Status: "none" }, Status: "Up 22 seconds" }), "none");
+});
+
+test("healthOf ignores the stale health of stopped containers", () => {
+  // Real case: itzg/minecraft-server killed 5 days ago still reports its last "unhealthy" check
+  assert.equal(healthOf({ State: "exited", Health: { Status: "unhealthy" }, Status: "Exited (137) 5 days ago" }), "none");
 });
 
 test("healthOf falls back to the Status text on older Docker versions", () => {
-  assert.equal(healthOf({ Status: "Up 2 hours (healthy)" }), "healthy");
-  assert.equal(healthOf({ Status: "Up 2 hours (unhealthy)" }), "unhealthy");
-  assert.equal(healthOf({ Status: "Up 3 seconds (health: starting)" }), "starting");
-  assert.equal(healthOf({ Status: "Exited (137) 3 days ago" }), "none");
+  assert.equal(healthOf({ State: "running", Status: "Up 2 hours (healthy)" }), "healthy");
+  assert.equal(healthOf({ State: "running", Status: "Up 2 hours (unhealthy)" }), "unhealthy");
+  assert.equal(healthOf({ State: "running", Status: "Up 3 seconds (health: starting)" }), "starting");
+  assert.equal(healthOf({ State: "exited", Status: "Exited (137) 3 days ago" }), "none");
 });
 
 const stats = (container: number, system: number, cpus = 12): DockerStats => ({
@@ -97,7 +109,7 @@ const ID_A = "a".repeat(64);
 const ID_B = "b".repeat(64);
 const list: DockerContainer[] = [
   { Id: ID_A, Names: ["/zony-status-vde9gntjckor7sorjkgbtra-20261222T084658"], Image: "zony-status:latest", State: "running", Status: "Up 1 hour (healthy)", Health: { Status: "healthy" } },
-  { Id: ID_B, Names: ["/mc"], Image: "itzg/minecraft-server:java21", State: "exited", Status: "Exited (137) 3 days ago" },
+  { Id: ID_B, Names: ["/mc"], Image: "itzg/minecraft-server:java21", State: "exited", Status: "Exited (137) 3 days ago", Health: { Status: "unhealthy" } },
 ];
 
 let server: Server;
@@ -144,6 +156,7 @@ test("DockerMonitor computes CPU between polls and only asks for stats of runnin
   const mc = snap.containers.find((c) => c.name === "mc")!;
   assert.equal(mc.cpuPercent, null);
   assert.equal(mc.state, "exited");
+  assert.equal(mc.health, "none"); // its stale "unhealthy" is ignored
   assert.equal(snap.containers.at(-1)!.name, "mc"); // stopped containers sort last
 
   assert.equal(events.length, 2);
