@@ -1,3 +1,4 @@
+import type { AlertsSnapshot } from "../alerts/types.js";
 import type { ContainersSnapshot } from "../docker/types.js";
 import type { Snapshot } from "../types.js";
 
@@ -10,6 +11,7 @@ import type { Snapshot } from "../types.js";
 export type ServerMessage =
   | { type: "sample"; data: Snapshot; viewers: number } // a new metrics sample
   | { type: "containers"; data: ContainersSnapshot } // Docker containers changed (every few seconds)
+  | { type: "alerts"; data: AlertsSnapshot } // an alert fired, resolved or changed value
   | { type: "viewers"; count: number } // someone connected or disconnected
   | { type: "pong"; t: number }; // reply to a client ping, echoing its timestamp
 

@@ -5,6 +5,10 @@
 # Required variables (set them in Coolify > Environment Variables, never commit them):
 #   POSTGRES_PASSWORD   random secret, e.g. `openssl rand -hex 32`
 #   DOCKER_GID          the host's docker group ID: `getent group docker | cut -d: -f3`
+# Optional:
+#   DISCORD_WEBHOOK_URL Discord channel webhook for alerts (it's a secret: anyone with it can post)
+#   ALERT_*             alert thresholds, defaults below
+#   HEARTBEAT_URL       dead man's switch, e.g. a healthchecks.io ping URL
 
 services:
   zony-status:
@@ -30,6 +34,14 @@ services:
       # The app never touches the Docker socket: it talks to the read-only proxy below.
       - DOCKER_HOST=http://docker-proxy:2375
       - DOCKER_INTERVAL_MS=5000
+      # Alerts. "${VAR:-default}" means: use the value from Coolify, or the default if it's empty.
+      - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
+      - ALERT_CPU_TEMP=${ALERT_CPU_TEMP:-80}
+      - ALERT_NVME_TEMP=${ALERT_NVME_TEMP:-65}
+      - ALERT_MEMORY_PCT=${ALERT_MEMORY_PCT:-90}
+      - ALERT_DISK_PCT=${ALERT_DISK_PCT:-85}
+      - ALERT_REMINDER_HOURS=${ALERT_REMINDER_HOURS:-6}
+      - HEARTBEAT_URL=${HEARTBEAT_URL:-}
     volumes:
       # Principle of least privilege: an EMPTY folder that lives on a disk is enough to measure it.
       # We don't mount "/" entirely, so the container can't read your files.

@@ -1,4 +1,5 @@
 import type { WebSocket } from "ws";
+import type { AlertsSnapshot } from "../alerts/types.js";
 import type { ContainersSnapshot } from "../docker/types.js";
 import type { Snapshot } from "../types.js";
 import { parseClientMessage, type ServerMessage } from "./protocol.js";
@@ -15,6 +16,13 @@ export interface ContainerSource {
   getLatest(): ContainersSnapshot | null;
   on(event: "containers", listener: (s: ContainersSnapshot) => void): unknown;
   off(event: "containers", listener: (s: ContainersSnapshot) => void): unknown;
+}
+
+/** Optional third source: the alert engine. */
+export interface AlertSource {
+  snapshot(): AlertsSnapshot;
+  on(event: "change", listener: (s: AlertsSnapshot) => void): unknown;
+  off(event: "change", listener: (s: AlertsSnapshot) => void): unknown;
 }
 
 export interface HubOptions {
@@ -40,6 +48,7 @@ export class LiveHub {
     private readonly source: SampleSource,
     private readonly opts: HubOptions = { heartbeatMs: 30_000, maxBufferedBytes: 1024 * 1024 },
     private readonly containers: ContainerSource | null = null,
+    private readonly alerts: AlertSource | null = null,
   ) {}
 
   get viewers(): number {
@@ -49,12 +58,14 @@ export class LiveHub {
   start(): void {
     this.source.on("sample", this.onSample);
     this.containers?.on("containers", this.onContainers);
+    this.alerts?.on("change", this.onAlerts);
     this.heartbeat = setInterval(() => this.checkAlive(), this.opts.heartbeatMs);
   }
 
   stop(): void {
     this.source.off("sample", this.onSample);
     this.containers?.off("containers", this.onContainers);
+    this.alerts?.off("change", this.onAlerts);
     if (this.heartbeat) clearInterval(this.heartbeat);
     // 1001 = "going away": tells browsers this is a planned shutdown, so they reconnect later.
     for (const socket of this.clients.keys()) socket.close(1001, "Server shutting down");
@@ -85,6 +96,7 @@ export class LiveHub {
     if (latest) this.send(socket, JSON.stringify({ type: "sample", data: latest, viewers: this.viewers }));
     const containers = this.containers?.getLatest();
     if (containers) this.send(socket, JSON.stringify({ type: "containers", data: containers } satisfies ServerMessage));
+    if (this.alerts) this.send(socket, JSON.stringify({ type: "alerts", data: this.alerts.snapshot() } satisfies ServerMessage));
     this.broadcast({ type: "viewers", count: this.viewers }, socket);
   }
 
@@ -95,6 +107,10 @@ export class LiveHub {
 
   private onContainers = (snapshot: ContainersSnapshot): void => {
     this.broadcast({ type: "containers", data: snapshot });
+  };
+
+  private onAlerts = (snapshot: AlertsSnapshot): void => {
+    this.broadcast({ type: "alerts", data: snapshot });
   };
 
   /** Serializes the message ONCE and sends the same string to every client. */

@@ -15,7 +15,7 @@ let pool: Pool;
 before(async () => {
   if (skip) return;
   pool = createPool();
-  await pool.query("DROP TABLE IF EXISTS samples, schema_migrations");
+  await pool.query("DROP TABLE IF EXISTS samples, schema_migrations, alert_state, alert_events");
 });
 
 after(async () => {
@@ -23,7 +23,7 @@ after(async () => {
 });
 
 test("migrations apply once and are idempotent", { skip }, async () => {
-  assert.deepEqual(await migrate(pool, migrationsDir), ["001_create_samples.sql"]);
+  assert.deepEqual(await migrate(pool, migrationsDir), ["001_create_samples.sql", "002_create_alerts.sql"]);
   assert.deepEqual(await migrate(pool, migrationsDir), []);
 });
 
@@ -53,4 +53,36 @@ test("queryHistory averages samples into buckets and keeps the peak", { skip }, 
 
   const week = await queryHistory(pool, "7d");
   assert.equal(week.points.length, 2); // the 2-hour-old sample shows up in the 7d range
+});
+
+test("PgAlertStore: firing alerts are upserted, loaded and deleted", { skip }, async () => {
+  const { PgAlertStore } = await import("../src/alerts/store.js");
+  const store = new PgAlertStore(pool);
+  const alert = {
+    key: "cpu-temp", title: "CPU temperature high", severity: "critical" as const, detail: "CPU at 85 °C",
+    firedAt: "2026-12-24T12:00:00.000Z", lastNotifiedAt: "2026-12-24T12:00:00.000Z",
+  };
+  await store.saveFiring(alert);
+  await store.saveFiring({ ...alert, detail: "CPU at 88 °C", lastNotifiedAt: "2026-12-24T18:00:00.000Z" }); // upsert
+  const loaded = await store.loadFiring();
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0]!.detail, "CPU at 88 °C");
+  assert.equal(loaded[0]!.lastNotifiedAt, "2026-12-24T18:00:00.000Z");
+  await store.deleteFiring("cpu-temp");
+  assert.deepEqual(await store.loadFiring(), []);
+});
+
+test("PgAlertStore: events come back newest first, old ones are pruned, bad values are rejected", { skip }, async () => {
+  const { PgAlertStore } = await import("../src/alerts/store.js");
+  const store = new PgAlertStore(pool);
+  await pool.query("TRUNCATE alert_events");
+  const ev = (title: string, createdAt: string) => ({ key: title, title, severity: "warning" as const, kind: "firing" as const, detail: "d", createdAt });
+  await store.addEvent(ev("old", "2026-01-01T00:00:00.000Z"));
+  await store.addEvent(ev("a", new Date(Date.now() - 60_000).toISOString()));
+  await store.addEvent(ev("b", new Date().toISOString()));
+  assert.deepEqual((await store.recentEvents(10)).map((e) => e.title), ["b", "a", "old"]);
+  await store.pruneEvents(30);
+  assert.deepEqual((await store.recentEvents(10)).map((e) => e.title), ["b", "a"]);
+  // The CHECK constraint in the migration protects the table from typos in the code
+  await assert.rejects(store.addEvent({ ...ev("x", new Date().toISOString()), kind: "exploded" as any }));
 });

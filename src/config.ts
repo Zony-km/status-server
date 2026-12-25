@@ -42,6 +42,20 @@ export const config = {
   dockerHost: process.env.DOCKER_HOST?.replace(/^tcp:\/\//, "http://") ?? null,
   /** How often containers are polled. */
   dockerIntervalMs: Number(process.env.DOCKER_INTERVAL_MS ?? 5000),
+  /** Discord webhook for alerts. Without it, alerts only show on the dashboard. */
+  discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL || null,
+  /** Alert thresholds (they resolve again 5 units below, to avoid flapping). */
+  alertThresholds: {
+    cpuTempC: Number(process.env.ALERT_CPU_TEMP || 80),
+    nvmeTempC: Number(process.env.ALERT_NVME_TEMP || 65),
+    memoryPct: Number(process.env.ALERT_MEMORY_PCT || 90),
+    diskPct: Number(process.env.ALERT_DISK_PCT || 85),
+  },
+  /** If an alert keeps firing, remind once every this many hours. */
+  alertReminderMs: Number(process.env.ALERT_REMINDER_HOURS || 6) * 60 * 60 * 1000,
+  /** Optional dead man's switch URL (e.g. healthchecks.io), pinged every minute while healthy. */
+  heartbeatUrl: process.env.HEARTBEAT_URL || null,
+  heartbeatIntervalMs: Number(process.env.HEARTBEAT_INTERVAL_MS || 60_000),
   /** Folder with the .sql migration files. */
   migrationsDir: process.env.MIGRATIONS_DIR ?? fileURLToPath(new URL("../migrations", import.meta.url)),
 };

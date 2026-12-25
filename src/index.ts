@@ -3,6 +3,10 @@ import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AlertEngine, describeDowntime } from "./alerts/engine.js";
+import { Heartbeat } from "./alerts/heartbeat.js";
+import { DiscordNotifier, LogNotifier } from "./alerts/notifier.js";
+import { PgAlertStore } from "./alerts/store.js";
 import { config } from "./config.js";
 import { createPool, type Pool } from "./db/pool.js";
 import { DockerClient } from "./docker/client.js";
@@ -18,12 +22,36 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } });
 const collector = new Collector();
 const docker = config.dockerHost ? new DockerMonitor(new DockerClient(config.dockerHost), config.dockerIntervalMs) : null;
-const hub = new LiveHub(collector, undefined, docker);
 
 type DbState = "disabled" | "connecting" | "ok" | "error";
 let dbState: DbState = config.historyEnabled ? "connecting" : "disabled";
 let pool: Pool | null = null;
 let recorder: Recorder | null = null;
+
+/** Database state as seen by the outside: "ok" only if the last write actually worked. */
+const databaseStatus = (): DbState => (dbState === "ok" && recorder && !recorder.isHealthy() ? "error" : dbState);
+
+// ---------- Alerts ----------
+const hostname = () => collector.getLatest()?.hostname ?? "zony-server";
+const notifier = config.discordWebhookUrl
+  ? new DiscordNotifier(config.discordWebhookUrl, hostname, app.log)
+  : new LogNotifier(app.log);
+const alerts = new AlertEngine(notifier, {
+  thresholds: config.alertThresholds,
+  reminderMs: config.alertReminderMs,
+  log: app.log,
+});
+// Re-evaluate the rules whenever new data arrives (every 2 s for metrics, every 5 s for containers).
+const evaluateAlerts = () =>
+  alerts.evaluate({ snapshot: collector.getLatest(), containers: docker?.getLatest() ?? null, database: databaseStatus() });
+collector.on("sample", evaluateAlerts);
+docker?.on("containers", evaluateAlerts);
+
+const heartbeat = config.heartbeatUrl
+  ? new Heartbeat(config.heartbeatUrl, config.heartbeatIntervalMs, () => collector.getSampleAgeMs() < config.sampleIntervalMs * 3, app.log)
+  : null;
+
+const hub = new LiveHub(collector, undefined, docker, alerts);
 
 // Web UI (HTML/JS/CSS from the public/ folder)
 await app.register(fastifyStatic, { root: join(__dirname, "..", "public") });
@@ -55,6 +83,9 @@ app.get("/api/containers", async (_req, reply) => {
   return docker.getLatest() ?? reply.code(503).send({ error: "No data yet" });
 });
 
+// Active alerts and recent alert history. Also pushed over the WebSocket.
+app.get("/api/alerts", async () => alerts.snapshot());
+
 // Aggregated history. Fastify validates `range` against the schema before the handler runs.
 app.get<{ Querystring: { range: RangeKey } }>(
   "/api/history",
@@ -81,7 +112,7 @@ app.get<{ Querystring: { range: RangeKey } }>(
 app.get("/health", async (_req, reply) => {
   const ageMs = collector.getSampleAgeMs();
   const ok = ageMs < config.sampleIntervalMs * 3;
-  const database = dbState === "ok" && recorder && !recorder.isHealthy() ? "error" : dbState;
+  const database = databaseStatus();
   return reply
     .code(ok ? 200 : 503)
     .send({
@@ -90,6 +121,7 @@ app.get("/health", async (_req, reply) => {
       database,
       docker: docker ? (docker.getLatest()?.status ?? "connecting") : "disabled",
       viewers: hub.viewers,
+      alerts: { firing: alerts.snapshot().active.length, notifier: notifier.status().status },
     });
 });
 
@@ -100,6 +132,16 @@ async function connectDatabase(attempt = 1): Promise<void> {
     const applied = await migrate(pool, config.migrationsDir);
     if (applied.length) app.log.info(`Applied migrations: ${applied.join(", ")}`);
     dbState = "ok";
+
+    // Before recording again: how old is the newest sample? A big gap means we were down.
+    const { rows } = await pool.query<{ last: Date | null }>("SELECT max(ts) AS last FROM samples");
+    const snapshot = collector.getLatest();
+    if (rows[0]?.last && snapshot) {
+      const notice = describeDowntime(rows[0].last.getTime(), Date.now(), snapshot.uptimeSeconds, snapshot.hostname);
+      if (notice) alerts.info(notice.title, notice.detail);
+    }
+
+    await alerts.attachStore(new PgAlertStore(pool));
     recorder = new Recorder(pool, collector, config, app.log);
     recorder.start();
   } catch (err) {
@@ -114,6 +156,9 @@ async function main() {
   await collector.start();
   hub.start();
   docker?.start();
+  alerts.start();
+  heartbeat?.start();
+  if (!config.discordWebhookUrl) app.log.info("DISCORD_WEBHOOK_URL not set: alerts are shown on the dashboard only");
   await app.listen({ port: config.port, host: "0.0.0.0" });
   app.log.info(`Measuring disks: ${config.disks.map((d) => `${d.name}=${d.path}`).join(", ")}`);
 
@@ -134,7 +179,11 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
     collector.stop();
     hub.stop();
     docker?.stop();
+    alerts.stop();
+    heartbeat?.stop();
     recorder?.stop();
+    // Give alerts that were just raised a chance to reach Discord and the database.
+    await Promise.all([notifier.flush(3000), alerts.idle()]);
     await app.close();
     await pool?.end();
     process.exit(0);
